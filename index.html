@@ -111,6 +111,18 @@
     user-select: all;
     -webkit-user-select: all;
   }
+  #write-list { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
+  .group { font-size: 14px; color: var(--muted); margin: 14px 0 2px; letter-spacing: 0.04em; }
+  .row {
+    display: flex; justify-content: space-between; align-items: center;
+    background: var(--field); border: 1.5px solid var(--line); border-radius: 14px;
+    padding: 14px 16px; font-size: 18px; color: var(--ink); text-align: left;
+    width: 100%; cursor: pointer; font-weight: 500;
+  }
+  .row .tick { color: var(--muted); font-size: 15px; }
+  .row.done-row { opacity: 0.5; }
+  .row.done-row .tick { color: var(--ok); }
+  body.list main { justify-content: flex-start; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -133,6 +145,12 @@
       </label>
       <button type="submit" id="f-submit">add to pantry</button>
     </form>
+
+    <!-- ?write : every jar's link, to rewrite stickers -->
+    <section id="write" hidden>
+      <p class="note">tap a jar to copy its link, then write it in nfc tools (write → add a record → url) and hold the phone to a jar of that thing.</p>
+      <div id="write-list"></div>
+    </section>
 
     <!-- ?new : a fresh sticker link -->
     <section id="new" hidden>
@@ -232,8 +250,62 @@
   });
   $("another").addEventListener("click", showNew);
 
+  // ---------- ?write : list every jar's link ----------
+  function doneSet() {
+    try { return new Set(JSON.parse(localStorage.getItem("pantry-written") || "[]")); }
+    catch (e) { return new Set(); }
+  }
+  function saveDone(set) {
+    try { localStorage.setItem("pantry-written", JSON.stringify([...set])); } catch (e) {}
+  }
+  async function showWrite() {
+    document.body.classList.add("list");
+    let data;
+    try { data = await loadJars(); }
+    catch (e) { hide("loading"); show("message", "can't reach the pantry list right now."); return; }
+    hide("loading");
+    const done = doneSet();
+    const jars = Object.entries((data && data.jars) || {});
+    jars.sort((a, b) => (a[1].label + a[1].date).localeCompare(b[1].label + b[1].date));
+    const list = $("write-list");
+    list.textContent = "";
+    let lastGroup = "";
+    let n = 0;
+    for (const [id, j] of jars) {
+      const group = j.label + (j.date ? " · " + j.date : "");
+      if (group !== lastGroup) {
+        n = 0;
+        const g = document.createElement("p");
+        g.className = "group";
+        g.textContent = group;
+        list.appendChild(g);
+        lastGroup = group;
+      }
+      n += 1;
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "row" + (done.has(id) ? " done-row" : "");
+      const name = document.createElement("span");
+      name.textContent = j.label + " " + n;
+      const tick = document.createElement("span");
+      tick.className = "tick";
+      tick.textContent = done.has(id) ? "written" : "copy";
+      row.append(name, tick);
+      row.addEventListener("click", async () => {
+        const url = BASE + "?jar=" + encodeURIComponent(id);
+        try { await navigator.clipboard.writeText(url); tick.textContent = "copied"; }
+        catch (e) { prompt("copy this link", url); }
+        const s = doneSet(); s.add(id); saveDone(s);
+        setTimeout(() => { row.classList.add("done-row"); tick.textContent = "written"; }, 1200);
+      });
+      list.appendChild(row);
+    }
+    show("write");
+  }
+
   // ---------- a jar ----------
   async function main() {
+    if (params.has("write")) { showWrite(); return; }
     if (params.has("new")) { showNew(); return; }
     if (!jar) {
       hide("loading");
