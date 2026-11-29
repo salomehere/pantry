@@ -11,6 +11,7 @@
     --ink: #2b2620;
     --muted: #8a8073;
     --line: #ddd3c3;
+    --field: #fffaf2;
     --accent: #b5482a;
     --accent-ink: #fff8f0;
     --ok: #4f6b3a;
@@ -21,25 +22,27 @@
       --ink: #efe7da;
       --muted: #9a8f80;
       --line: #3a342d;
+      --field: #26221e;
       --accent: #d0603f;
       --accent-ink: #1c1916;
       --ok: #9bbd7f;
     }
   }
   * { box-sizing: border-box; }
-  html, body { margin: 0; height: 100%; }
+  html, body { margin: 0; min-height: 100%; }
   body {
     background: var(--bg);
     color: var(--ink);
     font: 17px/1.4 ui-rounded, "SF Pro Rounded", system-ui, -apple-system, sans-serif;
     display: flex;
     flex-direction: column;
+    min-height: 100vh;
+    min-height: 100dvh;
     padding: max(28px, env(safe-area-inset-top)) 24px max(28px, env(safe-area-inset-bottom));
   }
   header {
     font-size: 13px;
     letter-spacing: 0.14em;
-    text-transform: lowercase;
     color: var(--muted);
     border-bottom: 1px solid var(--line);
     padding-bottom: 10px;
@@ -50,6 +53,7 @@
     flex-direction: column;
     justify-content: center;
     gap: 6px;
+    padding: 24px 0;
   }
   .label {
     font-size: clamp(44px, 14vw, 72px);
@@ -59,8 +63,8 @@
     margin: 0;
     overflow-wrap: anywhere;
   }
-  .date { font-size: 20px; color: var(--muted); margin: 0; }
-  .note { font-size: 20px; color: var(--muted); margin: 0; }
+  .date, .note { font-size: 20px; color: var(--muted); margin: 0; }
+  .small { font-size: 14px; color: var(--muted); margin: 0; overflow-wrap: anywhere; }
   button {
     appearance: none;
     border: 0;
@@ -74,9 +78,39 @@
     width: 100%;
     cursor: pointer;
   }
+  button.quiet {
+    background: transparent;
+    color: var(--ink);
+    border: 1.5px solid var(--line);
+    font-weight: 500;
+  }
   button:disabled { opacity: 0.55; cursor: default; }
   .done { color: var(--ok); font-size: 20px; text-align: center; margin: 0; }
-  footer { min-height: 64px; display: flex; flex-direction: column; justify-content: flex-end; gap: 10px; }
+  footer { display: flex; flex-direction: column; justify-content: flex-end; gap: 10px; }
+  form { display: flex; flex-direction: column; gap: 12px; margin-top: 18px; }
+  label.field { display: flex; flex-direction: column; gap: 6px; font-size: 14px; color: var(--muted); }
+  input {
+    font: inherit;
+    font-size: 20px;
+    color: var(--ink);
+    background: var(--field);
+    border: 1.5px solid var(--line);
+    border-radius: 14px;
+    padding: 14px 16px;
+    width: 100%;
+  }
+  input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+  code {
+    display: block;
+    font: 15px/1.4 ui-monospace, Menlo, monospace;
+    background: var(--field);
+    border: 1.5px solid var(--line);
+    border-radius: 14px;
+    padding: 14px 16px;
+    overflow-wrap: anywhere;
+    user-select: all;
+    -webkit-user-select: all;
+  }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -88,27 +122,62 @@
     <h1 class="label" id="label" hidden></h1>
     <p class="date" id="date" hidden></p>
     <p class="note" id="message" hidden></p>
+
+    <!-- shown for an unassigned sticker while Tag mode is Assign -->
+    <form id="assign" hidden>
+      <label class="field">what is it
+        <input id="f-label" name="label" autocomplete="off" autocapitalize="none" maxlength="60" required placeholder="passata">
+      </label>
+      <label class="field">made
+        <input id="f-date" name="date" type="date" required>
+      </label>
+      <button type="submit" id="f-submit">add to pantry</button>
+    </form>
+
+    <!-- ?new : a fresh sticker link -->
+    <section id="new" hidden>
+      <p class="note">new sticker link. write this to the sticker in nfc tools (add a record → url).</p>
+      <code id="new-url"></code>
+    </section>
   </main>
 
   <footer>
+    <button id="same" type="button" class="quiet" hidden></button>
     <button id="opened" type="button" hidden>just opened</button>
-    <p class="done" id="done" hidden>logged. off the list.</p>
+    <button id="copy" type="button" hidden>copy link</button>
+    <button id="another" type="button" class="quiet" hidden>another one</button>
+    <p class="done" id="done" hidden></p>
   </footer>
 
 <script>
-  // Webhook that Home Assistant listens on (Nabu Casa cloudhook).
-  // It can only do one thing: take a jar that's on the pantry list off it.
+  // Home Assistant webhook (Nabu Casa cloudhook). It only accepts:
+  //   action=opened  -> takes a jar that's on the pantry list off it
+  //   action=assign  -> adds a jar, and only while Tag mode is Assign in HA
   const HOOK = "https://hooks.nabu.casa/gAAAAABrC_6y9FfuXr8BNB7oehdlQr2Vqn7R2N6aqKa-WAAmzhSTeQTMl0qxoybwC3dyy0xcZNk7_BTuMikaot1YrcSi7YzNKM9KhkNG4h3tyXmbv6gUOXOAUdPRkCHM3w-lYN8NsgRZ2K9ewr6x_guK7gvVMGXq8V9PajVN9GxIerrh6gPfGKA=";
   // Public jar list that Home Assistant keeps up to date.
   const API = "https://api.github.com/repos/salomehere/pantry/contents/jars.json";
+  const BASE = location.origin + location.pathname;
+  const MONTHS = ["jan","feb","mar","apr","may","jun","jul","aug","sep","oct","nov","dec"];
 
   const $ = (id) => document.getElementById(id);
-  const jar = (new URLSearchParams(location.search).get("jar") || "").trim();
+  const params = new URLSearchParams(location.search);
+  const jar = (params.get("jar") || "").trim();
 
   function show(id, text) {
     const el = $(id);
     if (text !== undefined) el.textContent = text;
     el.hidden = false;
+  }
+  function hide(...ids) { ids.forEach((id) => { $(id).hidden = true; }); }
+
+  // "2026-11-28" -> "28 nov"
+  function prettyDate(iso) {
+    const [y, m, d] = iso.split("-").map(Number);
+    return d + " " + MONTHS[m - 1];
+  }
+  function todayIso() {
+    const t = new Date();
+    return t.getFullYear() + "-" + String(t.getMonth() + 1).padStart(2, "0") + "-" + String(t.getDate()).padStart(2, "0");
   }
 
   async function loadJars() {
@@ -126,9 +195,48 @@
     return await r.json();
   }
 
+  // Form-encoded + no-cors keeps this a "simple" request, so the browser
+  // sends it straight to Home Assistant without a CORS preflight.
+  async function send(fields) {
+    await fetch(HOOK, { method: "POST", mode: "no-cors", body: new URLSearchParams(fields) });
+  }
+
+  function showJar(label, date) {
+    document.title = label + " · pantry";
+    show("label", label);
+    if (date) show("date", "made " + date);
+  }
+
+  // ---------- ?new : make a sticker link ----------
+  function newId() {
+    const a = new Uint8Array(6);
+    crypto.getRandomValues(a);
+    return "j-" + Array.from(a, (b) => b.toString(36).padStart(2, "0")).join("").slice(0, 10);
+  }
+  function showNew() {
+    hide("loading");
+    const url = BASE + "?jar=" + newId();
+    $("new-url").textContent = url;
+    show("new");
+    show("copy");
+    show("another");
+    $("copy").textContent = "copy link";
+  }
+  $("copy").addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText($("new-url").textContent);
+      $("copy").textContent = "copied";
+    } catch (e) {
+      $("copy").textContent = "press and hold the link to copy";
+    }
+  });
+  $("another").addEventListener("click", showNew);
+
+  // ---------- a jar ----------
   async function main() {
+    if (params.has("new")) { showNew(); return; }
     if (!jar) {
-      $("loading").hidden = true;
+      hide("loading");
       show("message", "no jar in this link.");
       return;
     }
@@ -136,36 +244,66 @@
     try {
       data = await loadJars();
     } catch (e) {
-      $("loading").hidden = true;
+      hide("loading");
       show("message", "can't reach the pantry list right now. try again in a bit.");
       return;
     }
-    $("loading").hidden = true;
+    hide("loading");
     const entry = data && data.jars ? data.jars[jar] : null;
-    if (!entry) {
-      show("message", "not assigned yet.");
+
+    if (entry) {
+      showJar(entry.label, entry.date);
+      show("opened");
       return;
     }
-    document.title = entry.label + " · pantry";
-    show("label", entry.label);
-    if (entry.date) show("date", "made " + entry.date);
-    show("opened");
+
+    show("message", "not assigned yet.");
+    if (!data || !data.assign_open) return;
+
+    // Assigning is open: offer "same as last" and the form.
+    const last = data.last || {};
+    $("f-date").value = todayIso();
+    if (last.label) {
+      $("f-label").value = last.label;
+      show("same", "same as last: " + last.label + (last.date ? " · " + last.date : ""));
+    }
+    show("assign");
   }
+
+  async function assign(label, date) {
+    hide("assign", "same");
+    $("message").textContent = "adding…";
+    try {
+      await send({ action: "assign", jar, label, date });
+      hide("message");
+      showJar(label, date);
+      show("done", "added. it'll show here in a minute.");
+    } catch (e) {
+      $("message").textContent = "didn't send. reload and try again.";
+    }
+  }
+
+  $("same").addEventListener("click", () => {
+    const t = $("same").textContent.replace(/^same as last: /, "").split(" · ");
+    assign(t[0], t[1] || prettyDate(todayIso()));
+  });
+
+  $("assign").addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const label = $("f-label").value.trim().toLowerCase();
+    const iso = $("f-date").value || todayIso();
+    if (!label) return;
+    assign(label, prettyDate(iso));
+  });
 
   $("opened").addEventListener("click", async () => {
     const btn = $("opened");
     btn.disabled = true;
     btn.textContent = "sending…";
     try {
-      // Form-encoded + no-cors keeps this a "simple" request, so the browser
-      // sends it straight to Home Assistant without a CORS preflight.
-      await fetch(HOOK, {
-        method: "POST",
-        mode: "no-cors",
-        body: new URLSearchParams({ jar }),
-      });
+      await send({ action: "opened", jar });
       btn.hidden = true;
-      show("done");
+      show("done", "logged. off the list.");
     } catch (e) {
       btn.disabled = false;
       btn.textContent = "didn't send. try again";
